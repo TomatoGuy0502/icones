@@ -10,7 +10,7 @@ import { specialTabs } from '../data'
 import { arrayIntersection, arrayUnion, filterCollectionIcons } from '../utils/filters'
 import { predictWords } from '../utils/predict'
 import { cleanupQuery, parseQueryList, serializeQueryList } from '../utils/query'
-import { rankIconsDetailed, scoreExtendedQuery } from '../utils/rank'
+import { compileExtendedQuery, rankIconsDetailed } from '../utils/rank'
 import {
   combineSearchAndSketchScores,
   extractHighlightTerms,
@@ -218,10 +218,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
 
       // The user writes fzf syntax, keep the query as typed while scoring matches cleanly
       if (/['^$!|]/.test(typed)) {
-        const scored: RankedIconMatch[] = results.map((id) => {
-          const { score, matchedTerms } = scoreExtendedQuery(id, typed)
-          return { id, score, matchedTerms }
-        })
+        const scored = results.map(compileExtendedQuery(typed))
         scored.sort((a, b) => b.score - a.score)
         textResults.value = scored
         return

@@ -1,7 +1,7 @@
 import type { Stroke } from 'sketch-svg-match'
 import { createIndex, match } from 'sketch-svg-match'
 import { describe, expect, it } from 'vitest'
-import { rankIconsDetailed, scoreExtendedQuery } from '../src/utils/rank'
+import { compileExtendedQuery, rankIconsDetailed } from '../src/utils/rank'
 import {
   buildRichTooltipPayload,
   combineSearchAndSketchScores,
@@ -209,16 +209,35 @@ describe('detailed ranking & extended syntax scoring', () => {
   })
 
   it('scores fzf extended syntax queries without dropping valid filter matches', () => {
-    expect(scoreExtendedQuery('mdi:home', '^mdi:').score).toBe(1)
-    expect(scoreExtendedQuery('mdi:arrow-right', '^mdi: arrow').score).toBeGreaterThan(0.6)
-    expect(scoreExtendedQuery('star', 'home | star')).toEqual({
-      score: 1,
-      matchedTerms: ['star'],
-    })
-    expect(scoreExtendedQuery('home', '\'home !outline')).toEqual({
+    expect(compileExtendedQuery('^mdi:')('mdi:home').score).toBe(1)
+    expect(compileExtendedQuery('^mdi: arrow')('mdi:arrow-right').score).toBeGreaterThan(0.6)
+    expect(compileExtendedQuery('!outline')('home').score).toBe(1)
+    expect(compileExtendedQuery('\'home !outline')('home')).toEqual({
+      id: 'home',
       score: 1,
       matchedTerms: ['home'],
     })
+  })
+
+  it('selects the best alternative independently for each icon', () => {
+    const score = compileExtendedQuery('HOME | star | !outline')
+    expect(['star', 'home', 'star'].map(score)).toEqual([
+      {
+        id: 'star',
+        score: 1,
+        matchedTerms: ['star'],
+      },
+      {
+        id: 'home',
+        score: 1,
+        matchedTerms: ['home'],
+      },
+      {
+        id: 'star',
+        score: 1,
+        matchedTerms: ['star'],
+      },
+    ])
   })
 })
 
