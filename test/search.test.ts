@@ -75,3 +75,44 @@ it('applies filters immediately and cancels pending work on a new query', async 
   await vi.advanceTimersByTimeAsync(250)
   expect(predictWords).toHaveBeenCalledTimes(1)
 })
+
+it('narrows literal matches and restores the full source on deletion or scope changes', async () => {
+  const { icons, iconSource } = setup()
+  const read = vi.fn(() => 'mdi:star')
+  Object.defineProperty(iconSource.value, 2, { get: read, configurable: true })
+  route.query = { s: 'ho' }
+  await nextTick()
+  expect(read).toHaveBeenCalledTimes(1)
+  route.query = { s: 'hom' }
+  await nextTick()
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(icons.value).toEqual(['mdi:home'])
+
+  route.query = { s: 'ho', category: 'Places' }
+  await nextTick()
+  expect(icons.value).toEqual(['mdi:house'])
+  route.query = { s: 'hom' }
+  await nextTick()
+  expect(icons.value).toEqual(['mdi:home'])
+  route.query = { s: 'ho' }
+  await nextTick()
+  expect(icons.value).toContain('mdi:house')
+})
+
+it('searches predictions outside the previous literal matches', async () => {
+  const { icons } = setup()
+  vi.mocked(predictWords).mockResolvedValueOnce([
+    {
+      from: 'ho',
+      word: 'star',
+      kind: 'related',
+      score: 1,
+    },
+  ])
+  route.query = { s: 'ho' }
+  await vi.advanceTimersByTimeAsync(200)
+  expect(icons.value).toContain('mdi:star')
+  route.query = { s: 'home' }
+  await nextTick()
+  expect(icons.value).toEqual(['mdi:home'])
+})

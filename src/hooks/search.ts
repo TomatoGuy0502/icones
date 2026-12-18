@@ -187,8 +187,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     return iconSource.value
   })
 
-  function filterAll(pattern: string) {
-    const source = iconSource.value
+  function filterAll(pattern: string, source = iconSource.value) {
     const result: string[] = []
     for (let i = 0; i < source.length; i++) {
       const item = source[i]
@@ -281,13 +280,18 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     }
   }
 
+  // Keep only the last literal matches. Predictions always search the entire scope.
+  let lastPlain: { pattern: string, results: string[] } | undefined
+
   // Compare filter values, since parsing the route creates new arrays even for unrelated changes.
   watch([
     search,
     () => serializeQueryList(categories.value),
     () => serializeQueryList(variants.value),
     () => collection.value,
-  ], ([value], [previous], onCleanup) => {
+  ], ([value, category, variant, source], [previous, prevCategory, prevVariant, prevSource], onCleanup) => {
+    const cached = lastPlain
+    lastPlain = undefined
     const parts = searchParts.value
     if (!parts.length) {
       textResults.value = null
@@ -305,7 +309,11 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
 
     let immediateResults: string[] | undefined
     if (isAll.value && !useExtendedMatch.value) {
-      immediateResults = filterAll(parts.join(' '))
+      const pattern = parts.join(' ')
+      const canReuse = cached && pattern.startsWith(cached.pattern)
+        && category === prevCategory && variant === prevVariant && source === prevSource
+      immediateResults = filterAll(pattern, canReuse ? cached.results : iconSource.value)
+      lastPlain = { pattern, results: immediateResults }
       textResults.value = rankIconsDetailed([
         [
           { parts, weight: 1 },
