@@ -94,7 +94,6 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
 
   const textResults = shallowRef<RankedIconMatch[] | null>(null)
   const sketchMatches = shallowRef<SketchSearchResult | null>(null)
-  let controller: AbortController | undefined
 
   const hasFilterScope = computed(() => Boolean(
     categories.value.length
@@ -205,25 +204,16 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     return result.map(i => i.item)
   }
 
-  async function runSearch() {
-    controller?.abort()
-    controller = new AbortController()
-    const signal = controller.signal
-
+  async function runSearch(signal: AbortSignal, immediateResults?: string[]) {
     const parts = searchParts.value
-    if (!parts.length) {
-      textResults.value = null
-      return
-    }
-
     const extended = useExtendedMatch.value
     const plain = isAll.value && !extended
     const typed = parts.join(' ')
 
     try {
-      const results = plain
+      const results = immediateResults ?? (plain
         ? filterAll(typed)
-        : await find(typed, extended)
+        : await find(typed, extended))
       if (signal.aborted)
         return
 
@@ -244,11 +234,14 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
           results,
         ],
       ]
-      textResults.value = rankIconsDetailed(matches)
+      if (!immediateResults)
+        textResults.value = rankIconsDetailed(matches)
 
       // Rank the matches of the predicted words together with the matches of the typed text.
       // A close match of a predicted word comes before a loose match of the typed text.
       const predictions = await predictWords(typed, signal)
+      if (signal.aborted)
+        return
       for (const prediction of predictions) {
         const index = parts.indexOf(prediction.from)
         const predictedParts = index < 0
@@ -288,52 +281,41 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     }
   }
 
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined
-
-  function cancelDebouncedSearch() {
-    if (debounceTimer !== undefined) {
-      clearTimeout(debounceTimer)
-      debounceTimer = undefined
-    }
-  }
-
-  function scheduleSearch() {
-    cancelDebouncedSearch()
-    debounceTimer = setTimeout(() => {
-      debounceTimer = undefined
-      void runSearch()
-    }, 200)
-  }
-
+  // Compare filter values, since parsing the route creates new arrays even for unrelated changes.
   watch([
-    categories,
-    variants,
-    collection,
-  ], () => {
-    cancelDebouncedSearch()
-    void runSearch()
-  })
-
-  watch(search, (value) => {
-    if (!value || !searchParts.value.length) {
-      cancelDebouncedSearch()
-      controller?.abort()
+    search,
+    () => serializeQueryList(categories.value),
+    () => serializeQueryList(variants.value),
+    () => collection.value,
+  ], ([value], [previous], onCleanup) => {
+    const parts = searchParts.value
+    if (!parts.length) {
       textResults.value = null
       return
     }
 
-    // Show the plain matches at once, the predictions follow after the debounce
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+
+    // Apply scope changes immediately, and debounce only when typing.
+    if (value === previous) {
+      void runSearch(controller.signal)
+      return
+    }
+
+    let immediateResults: string[] | undefined
     if (isAll.value && !useExtendedMatch.value) {
-      const parts = searchParts.value
+      immediateResults = filterAll(parts.join(' '))
       textResults.value = rankIconsDetailed([
         [
           { parts, weight: 1 },
-          filterAll(parts.join(' ')),
+          immediateResults,
         ],
       ])
     }
 
-    scheduleSearch()
+    const timer = setTimeout(() => void runSearch(controller.signal, immediateResults), 200)
+    onCleanup(() => clearTimeout(timer))
   }, { immediate: true })
 
   return {
