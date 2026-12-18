@@ -9,6 +9,7 @@ import { computed, markRaw, shallowRef, watch } from 'vue'
 import { specialTabs } from '../data'
 import { arrayIntersection, arrayUnion, filterCollectionIcons } from '../utils/filters'
 import { predictWords } from '../utils/predict'
+import { buildPredictionIndex } from '../utils/prediction-index'
 import { cleanupQuery, firstQueryValue, parseQueryList, serializeQueryList } from '../utils/query'
 import { compileExtendedQuery, rankIconsDetailed } from '../utils/rank'
 import {
@@ -203,6 +204,8 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     return result.map(i => i.item)
   }
 
+  let predictionIndex: ((pattern: string) => string[]) | undefined
+
   async function runSearch(signal: AbortSignal, immediateResults?: string[]) {
     const parts = searchParts.value
     const extended = useExtendedMatch.value
@@ -238,6 +241,14 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
       const predictions = await predictWords(typed, signal)
       if (signal.aborted)
         return
+      // A small scope is cheaper to scan directly. Only index literal searches.
+      if (plain && !predictionIndex && predictions.length && iconSource.value.length >= 32768) {
+        const index = await buildPredictionIndex(iconSource.value, signal)
+        if (signal.aborted)
+          return
+        predictionIndex = index
+      }
+      const findPrediction = predictionIndex ?? filterAll
       for (const prediction of predictions) {
         const index = parts.indexOf(prediction.from)
         const predictedParts = index < 0
@@ -252,7 +263,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
               ? `'${part}`
               : part).join(' ')
         const found = plain
-          ? filterAll(pattern)
+          ? findPrediction(pattern)
           : await find(pattern, true)
         if (signal.aborted)
           return
@@ -287,6 +298,9 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     () => serializeQueryList(variants.value),
     () => collection.value,
   ], ([value, category, variant, source], [previous, prevCategory, prevVariant, prevSource], onCleanup) => {
+    const sameScope = category === prevCategory && variant === prevVariant && source === prevSource
+    if (!sameScope)
+      predictionIndex = undefined
     const cached = lastPlain
     lastPlain = undefined
     const parts = searchParts.value
@@ -299,7 +313,6 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     onCleanup(() => controller.abort())
 
     // Apply scope changes immediately, and debounce only when typing.
-    const sameScope = category === prevCategory && variant === prevVariant && source === prevSource
     if (value === previous || !sameScope) {
       void runSearch(controller.signal)
       return
@@ -308,7 +321,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     let immediateResults: string[] | undefined
     if (isAll.value && !useExtendedMatch.value) {
       const pattern = parts.join(' ')
-      const canReuse = cached && pattern.startsWith(cached.pattern)
+      const canReuse = sameScope && cached && pattern.startsWith(cached.pattern)
       immediateResults = filterAll(pattern, canReuse ? cached.results : iconSource.value)
       lastPlain = { pattern, results: immediateResults }
       textResults.value = rankIconsDetailed([

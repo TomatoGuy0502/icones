@@ -126,3 +126,32 @@ it('searches predictions outside the previous literal matches', async () => {
   await nextTick()
   expect(icons.value).toEqual(['mdi:home'])
 })
+
+it('drops the prediction index when the search scope changes', async () => {
+  const { icons, collection } = setup()
+  collection.value = {
+    ...collection.value!,
+    icons: [
+      'mdi:star',
+      ...Array.from({ length: 32768 }, (_, i) => `mdi:item-${i}`),
+    ],
+  }
+  const predictions = [
+    {
+      from: 'ho',
+      word: 'star',
+      kind: 'related' as const,
+      score: 1,
+    },
+  ]
+  vi.mocked(predictWords).mockResolvedValueOnce(predictions).mockResolvedValueOnce(predictions)
+  route.query = { s: 'ho' }
+  await nextTick()
+  await vi.runAllTimersAsync()
+  expect(icons.value).toEqual(['mdi:star'])
+
+  route.query = { s: 'ho', category: 'Places' }
+  await nextTick()
+  await vi.runAllTimersAsync()
+  expect(icons.value).toEqual(['mdi:house'])
+})
