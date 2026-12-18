@@ -312,27 +312,35 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     const controller = new AbortController()
     onCleanup(() => controller.abort())
 
-    // Apply scope changes immediately, and debounce only when typing.
-    if (value === previous || !sameScope) {
+    // The search field already debounces typing. Start fzf and scope changes immediately.
+    if (value === previous || !isAll.value || useExtendedMatch.value) {
       void runSearch(controller.signal)
       return
     }
 
-    let immediateResults: string[] | undefined
-    if (isAll.value && !useExtendedMatch.value) {
-      const pattern = parts.join(' ')
-      const canReuse = sameScope && cached && pattern.startsWith(cached.pattern)
-      immediateResults = filterAll(pattern, canReuse ? cached.results : iconSource.value)
-      lastPlain = { pattern, results: immediateResults }
-      textResults.value = rankIconsDetailed([
-        [
-          { parts, weight: 1 },
-          immediateResults,
-        ],
-      ])
-    }
+    const pattern = parts.join(' ')
+    const canReuse = sameScope && cached && pattern.startsWith(cached.pattern)
+    const results = filterAll(pattern, canReuse ? cached.results : iconSource.value)
+    lastPlain = { pattern, results }
+    textResults.value = rankIconsDetailed([
+      [
+        { parts, weight: 1 },
+        results,
+      ],
+    ])
 
-    const timer = setTimeout(() => void runSearch(controller.signal, immediateResults), 200)
+    // Queue predictions after the browser has a chance to paint literal matches.
+    let timer: ReturnType<typeof setTimeout>
+    function schedulePredictions() {
+      timer = setTimeout(() => void runSearch(controller.signal, results), 0)
+    }
+    if (typeof requestAnimationFrame === 'function' && !document.hidden) {
+      const frame = requestAnimationFrame(schedulePredictions)
+      onCleanup(() => cancelAnimationFrame(frame))
+    }
+    else {
+      schedulePredictions()
+    }
     onCleanup(() => clearTimeout(timer))
   }, { immediate: true })
 

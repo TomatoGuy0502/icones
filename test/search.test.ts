@@ -38,6 +38,7 @@ function setup() {
 
 afterEach(() => {
   scope.stop()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   vi.clearAllMocks()
 })
@@ -50,7 +51,7 @@ it('ranks once per keystroke and only predicts the final query', async () => {
   }
   expect(icons.value).toEqual(['mdi:home'])
   expect(predictWords).not.toHaveBeenCalled()
-  await vi.advanceTimersByTimeAsync(200)
+  await vi.advanceTimersByTimeAsync(0)
   expect(predictWords).toHaveBeenCalledTimes(1)
   expect(rankIconsDetailed).toHaveBeenCalledTimes(4)
 
@@ -154,4 +155,28 @@ it('drops the prediction index when the search scope changes', async () => {
   await nextTick()
   await vi.runAllTimersAsync()
   expect(icons.value).toEqual(['mdi:house'])
+})
+
+it('queues predictions after a frame and cancels stale frames without a second debounce', async () => {
+  setup()
+  let paint!: FrameRequestCallback
+  const cancel = vi.fn()
+  vi.stubGlobal('document', { hidden: false })
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    paint = callback
+    return 42
+  })
+  vi.stubGlobal('cancelAnimationFrame', cancel)
+
+  route.query = { s: 'ho' }
+  await nextTick()
+  route.query = { s: 'home' }
+  await nextTick()
+  expect(cancel).toHaveBeenCalledWith(42)
+  expect(rankIconsDetailed).toHaveBeenCalledTimes(2)
+  expect(predictWords).not.toHaveBeenCalled()
+  paint(16)
+  expect(predictWords).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(predictWords).toHaveBeenCalledExactlyOnceWith('home', expect.any(AbortSignal))
 })
