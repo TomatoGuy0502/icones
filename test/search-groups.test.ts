@@ -1,7 +1,7 @@
 import type { Stroke } from 'sketch-svg-match'
 import { createIndex, match } from 'sketch-svg-match'
-import { describe, expect, it } from 'vitest'
-import { compileExtendedQuery, rankIconsDetailed } from '../src/utils/rank'
+import { describe, expect, it, vi } from 'vitest'
+import { compileExtendedQuery, mergePredictions, rankIconsDetailed, scoreText } from '../src/utils/rank'
 import {
   buildRichTooltipPayload,
   combineSearchAndSketchScores,
@@ -10,6 +10,7 @@ import {
   formatScorePercent,
   getSearchGroupId,
   groupScoredMatches,
+  groupTextMatches,
   parseRichTooltipPayload,
   SEARCH_GROUPS,
   splitHighlightSegments,
@@ -378,5 +379,89 @@ describe('matchSketchByGroups', () => {
       includeBelowMinScore: true,
     })
     expect(result.matches.map(m => m.id).sort()).toEqual(['circle', 'square'])
+  })
+})
+
+describe('bounded text ranking', () => {
+  it('keeps stable ties, totals and the unlimited tier while allocating only visible details', () => {
+    const ids = Array.from({ length: 600 }, (_, i) => String(i))
+    const scores = Float64Array.from(ids, (_, i) => i < 400
+      ? 0.3
+      : i < 411
+        ? 0.45
+        : 0.95)
+    const matchAt = vi.fn((i: number) => ({
+      id: ids[i],
+      score: scores[i],
+      matchedTerms: ['a'],
+    }))
+    const result = groupTextMatches({ ids, scores, matchAt })
+    expect(result.totalMatched).toBe(600)
+    expect(result.groups.map(g => g.total)).toEqual([189, 411])
+    expect(result.icons).toEqual([
+      ...ids.slice(411),
+      ...ids.slice(400, 411),
+      ...ids.slice(0, 19),
+    ])
+    expect(matchAt).toHaveBeenCalledTimes(result.icons.length)
+  })
+
+  it('matches full sorting at every cutoff, including late higher scores and ties', () => {
+    const ids = Array.from({ length: 4000 }, (_, i) => String(i))
+    const scores = Float64Array.from(ids, (_, i) => ((i * 73) % 101) / 100)
+    const matchAt = (i: number) => ({
+      id: ids[i],
+      score: scores[i],
+      matchedTerms: ['test'],
+    })
+    const full = groupScoredMatches(ids.map((id, i) => [
+      id,
+      {
+        score: scores[i],
+        textScore: scores[i],
+        matchedTerms: ['test'],
+        predictedFrom: undefined,
+      },
+    ]))
+    expect(groupTextMatches({ ids, scores, matchAt })).toEqual(full)
+  })
+
+  it('promotes a prediction without changing the base scores, source order or tied winners', () => {
+    const base = scoreText({
+      parts: ['a'],
+      weight: 1,
+    }, ['star', 'a', 'a-b'])
+    const original = base.scores.slice()
+    const predictedFrom = { from: 'a', word: 'star', kind: 'related' as const }
+    const merged = mergePredictions(base, [
+      [
+        {
+          parts: ['star'],
+          weight: 0.8,
+          predictedFrom,
+        },
+        ['star', 'star-fill'],
+      ],
+      [
+        {
+          parts: ['a'],
+          weight: 1,
+          predictedFrom,
+        },
+        ['a'],
+      ],
+      [
+        {
+          parts: ['star'],
+          weight: 0.7,
+        },
+        ['star', 'star-fill'],
+      ],
+    ])
+    expect(base.scores).toEqual(original)
+    expect(groupTextMatches(merged).icons).toEqual(['a', 'star', 'a-b', 'star-fill'])
+    expect(merged.matchAt(0).predictedFrom).toEqual(predictedFrom)
+    expect(merged.matchAt(1).predictedFrom).toBeUndefined()
+    expect(merged.matchAt(3).matchedTerms).toEqual(['star'])
   })
 })

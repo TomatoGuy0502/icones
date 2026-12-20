@@ -93,97 +93,93 @@ export function scoreName(name: string, parts: string[]): number {
   return total / parts.length / (1 + extra * 0.5) * (first ? 1 : 0.95)
 }
 
-/**
- * Sort the icons by their best score over the terms, highest first, preserving
- * per-icon score and winning term metadata.
- * `matches` holds, for each term, the icons that the term found.
- * The first term is the typed text, it can find many icons, the others should find fewer.
- * An icon that has the same score as another keeps its order.
- */
-export function rankIconsDetailed(matches: [RankTerm, string[]][]): RankedIconMatch[] {
-  if (!matches.length)
-    return []
+/** Keep every ID for drawing filters, but materialize details only on demand. */
+export interface TextScores {
+  ids: string[]
+  scores: Float64Array
+  matchAt: (index: number) => RankedIconMatch
+}
 
-  const [[term, icons], ...others] = matches.map(([term, icons]): [RankTerm, string[]] => [
-    {
-      ...term,
-      parts: term.parts.flatMap(part => part.split('-')).filter(Boolean),
-    },
-    icons,
-  ])
+function normalizeParts(term: RankTerm) {
+  return term.parts.flatMap(part => part.split('-')).filter(Boolean)
+}
 
-  interface BestEntry {
-    score: number
-    matchedTerms: readonly string[]
-    predictedFrom?: RankTerm['predictedFrom']
+export function scoreText(term: RankTerm, ids: string[]): TextScores {
+  const matchedTerms = normalizeParts(term)
+  const scores = new Float64Array(ids.length)
+  for (let i = 0; i < ids.length; i++) {
+    scores[i] = matchedTerms.length
+      ? term.weight * scoreName(ids[i], matchedTerms)
+      : term.weight
   }
 
-  // Score the icons of the other terms first, to look them up quickly in a small map
-  const otherScores = new Map<string, BestEntry>()
-  for (const [other, found] of others) {
-    if (!other.parts.length)
+  return {
+    ids,
+    scores,
+    matchAt: i => ({
+      id: ids[i],
+      score: scores[i],
+      matchedTerms,
+      predictedFrom: term.predictedFrom,
+    }),
+  }
+}
+
+/** Keep typed IDs first on ties, then predictions in first-seen order. */
+export function mergePredictions(base: TextScores, predictions: [RankTerm, string[]][]): TextScores {
+  const best = new Map<string, RankedIconMatch>()
+  for (const [term, ids] of predictions) {
+    const matchedTerms = normalizeParts(term)
+    if (!matchedTerms.length)
       continue
-    for (const icon of found) {
-      const score = other.weight * scoreName(icon, other.parts)
-      const prev = otherScores.get(icon)
-      if (!prev || score > prev.score) {
-        otherScores.set(icon, {
+    for (const id of ids) {
+      const score = term.weight * scoreName(id, matchedTerms)
+      const previous = best.get(id)
+      if (!previous || score > previous.score) {
+        best.set(id, {
+          id,
           score,
-          matchedTerms: other.parts,
-          predictedFrom: other.predictedFrom,
+          matchedTerms,
+          predictedFrom: term.predictedFrom,
         })
       }
     }
   }
+  if (!best.size)
+    return base
 
-  // The scores have few distinct values, group the icons by score instead of sorting them all
-  const groups = new Map<number, RankedIconMatch[]>()
-  function add(entry: RankedIconMatch) {
-    const group = groups.get(entry.score)
-    if (group)
-      group.push(entry)
-    else
-      groups.set(entry.score, [entry])
-  }
-  for (const icon of icons) {
-    let score = term.parts.length
-      ? term.weight * scoreName(icon, term.parts)
-      : term.weight
-    let matchedTerms: readonly string[] = term.parts
-    let predictedFrom = term.predictedFrom
-    const other = otherScores.get(icon)
-    if (other !== undefined) {
-      if (other.score > score) {
-        score = other.score
-        matchedTerms = other.matchedTerms
-        predictedFrom = other.predictedFrom
-      }
-      otherScores.delete(icon)
-    }
-    add({
-      id: icon,
-      score,
-      matchedTerms,
-      predictedFrom,
-    })
-  }
-  for (const [icon, other] of otherScores) {
-    add({
-      id: icon,
-      score: other.score,
-      matchedTerms: other.matchedTerms,
-      predictedFrom: other.predictedFrom,
-    })
+  const winners = new Map<number, RankedIconMatch>()
+  for (let i = 0; i < base.ids.length; i++) {
+    const match = best.get(base.ids[i])
+    if (!match)
+      continue
+    if (match.score > base.scores[i])
+      winners.set(i, match)
+    best.delete(match.id)
   }
 
-  const scores = Array.from(groups.keys()).sort((a, b) => b - a)
-  const result: RankedIconMatch[] = []
-  for (let i = 0; i < scores.length; i++) {
-    const bucket = groups.get(scores[i])!
-    for (let j = 0; j < bucket.length; j++)
-      result.push(bucket[j])
+  const ids = base.ids.concat(Array.from(best.keys()))
+  const scores = new Float64Array(ids.length)
+  scores.set(base.scores)
+  for (const [i, match] of winners)
+    scores[i] = match.score
+  for (let i = base.ids.length; i < ids.length; i++)
+    scores[i] = best.get(ids[i])!.score
+
+  return {
+    ids,
+    scores,
+    matchAt: i => i < base.ids.length
+      ? winners.get(i) ?? base.matchAt(i)
+      : best.get(ids[i])!,
   }
-  return result
+}
+
+export function rankIconsDetailed(matches: [RankTerm, string[]][]): RankedIconMatch[] {
+  if (!matches.length)
+    return []
+  const ranked = mergePredictions(scoreText(...matches[0]), matches.slice(1))
+  return ranked.ids.map((_, i) => ranked.matchAt(i)).sort((a, b) => b.score - a.score)
 }
 
 /**

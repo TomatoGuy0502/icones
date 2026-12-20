@@ -1,3 +1,5 @@
+import type { TextScores } from './rank'
+
 export type SearchGroupId = '95' | '90' | '75' | '50' | '30'
 
 export interface SearchGroupConfig {
@@ -209,6 +211,66 @@ export function groupScoredMatches(
     scores,
     totalMatched,
   }
+}
+
+/**
+ * Count all qualifying matches but retain only each tier's highest scores.
+ * Equal scores keep input order, including ties at the cutoff.
+ */
+export function groupTextMatches(text: TextScores): GroupedSearchResults {
+  const { scores } = text
+  const tiers = new Map(SEARCH_GROUPS.map(cfg => [
+    cfg.id,
+    {
+      limit: cfg.limit,
+      indices: [] as number[],
+      total: 0,
+    },
+  ]))
+  const descending = (a: number, b: number) => scores[b] - scores[a]
+  for (let i = 0; i < scores.length; i++) {
+    const score = scores[i]
+    const id = getSearchGroupId(score)
+    if (!id)
+      continue
+    const tier = tiers.get(id)!
+    tier.total++
+    const { indices, limit } = tier
+    if (indices.length < limit) {
+      indices.push(i)
+      if (indices.length === limit)
+        indices.sort(descending)
+    }
+    else if (score > scores[indices[limit - 1]]) {
+      let pos = limit - 1
+      while (pos > 0 && score > scores[indices[pos - 1]]) {
+        indices[pos] = indices[pos - 1]
+        pos--
+      }
+      indices[pos] = i
+    }
+  }
+
+  const entries: [string, SearchMatchDetail][] = []
+  const groupTotals: Partial<Record<SearchGroupId, number>> = {}
+  for (const [id, { total, indices, limit }] of tiers) {
+    groupTotals[id] = total
+    if (indices.length < limit)
+      indices.sort(descending)
+    for (const i of indices) {
+      const { id, score, matchedTerms, predictedFrom } = text.matchAt(i)
+      entries.push([
+        id,
+        {
+          score,
+          textScore: score,
+          matchedTerms,
+          predictedFrom,
+        },
+      ])
+    }
+  }
+  return groupScoredMatches(entries, { groupTotals, presorted: true })
 }
 
 /**

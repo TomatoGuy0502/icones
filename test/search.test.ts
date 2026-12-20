@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, shallowReactive, shallowRef } from 'vue'
 import { useSearch } from '../src/hooks/search'
 import { predictWords } from '../src/utils/predict'
-import { rankIconsDetailed } from '../src/utils/rank'
+import { scoreText } from '../src/utils/rank'
 
 const route = shallowReactive({ query: {} as Record<string, string> })
 
@@ -53,11 +53,11 @@ it('ranks once per keystroke and only predicts the final query', async () => {
   expect(predictWords).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(0)
   expect(predictWords).toHaveBeenCalledTimes(1)
-  expect(rankIconsDetailed).toHaveBeenCalledTimes(4)
+  expect(scoreText).toHaveBeenCalledTimes(4)
 
   route.query = { s: 'home', icon: 'mdi:home' }
   await vi.advanceTimersByTimeAsync(250)
-  expect(rankIconsDetailed).toHaveBeenCalledTimes(4)
+  expect(scoreText).toHaveBeenCalledTimes(4)
   expect(predictWords).toHaveBeenCalledTimes(1)
 })
 
@@ -173,10 +173,37 @@ it('queues predictions after a frame and cancels stale frames without a second d
   route.query = { s: 'home' }
   await nextTick()
   expect(cancel).toHaveBeenCalledWith(42)
-  expect(rankIconsDetailed).toHaveBeenCalledTimes(2)
+  expect(scoreText).toHaveBeenCalledTimes(2)
   expect(predictWords).not.toHaveBeenCalled()
   paint(16)
   expect(predictWords).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(0)
   expect(predictWords).toHaveBeenCalledExactlyOnceWith('home', expect.any(AbortSignal))
+})
+
+it('keeps hidden text matches available to sketch filters and combined scoring', async () => {
+  const { icons, collection, sketchMatches, sketchFilterIds, searchScores } = setup()
+  const id = 'mdi:home'
+  collection.value = {
+    id: 'all',
+    name: 'All',
+    icons: [id, 'mdi:star'],
+  }
+  route.query = { s: 'om' }
+  await nextTick()
+  expect(icons.value).toEqual([])
+  expect(sketchFilterIds.value).toEqual(new Set([id]))
+  sketchMatches.value = {
+    matches: [
+      { id, score: 1 },
+      { id: 'mdi:star', score: 1 },
+    ],
+  }
+  expect(icons.value).toEqual([id])
+  expect(searchScores.value?.get(id)).toMatchObject({
+    textScore: 0.285,
+    sketchScore: 1,
+    score: (1 + 0.285) / 2,
+    matchedTerms: ['om'],
+  })
 })

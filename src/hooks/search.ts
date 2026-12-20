@@ -1,7 +1,7 @@
 import type { Prediction } from 'gpu-icons-search'
 import type { Ref } from 'vue'
 import type { CollectionMeta } from '../data'
-import type { RankedIconMatch, RankTerm } from '../utils/rank'
+import type { RankTerm, TextScores } from '../utils/rank'
 import type { GroupedSearchResults, SearchMatchDetail, SearchResultGroup } from '../utils/search-groups'
 import type { SketchSearchResult } from '../utils/sketch-groups'
 import { asyncExtendedMatch, AsyncFzf } from 'fzf'
@@ -11,11 +11,12 @@ import { arrayIntersection, arrayUnion, filterCollectionIcons } from '../utils/f
 import { predictWords } from '../utils/predict'
 import { buildPredictionIndex } from '../utils/prediction-index'
 import { cleanupQuery, firstQueryValue, parseQueryList, serializeQueryList } from '../utils/query'
-import { compileExtendedQuery, rankIconsDetailed } from '../utils/rank'
+import { compileExtendedQuery, mergePredictions, scoreText } from '../utils/rank'
 import {
   combineSearchAndSketchScores,
   extractHighlightTerms,
   groupScoredMatches,
+  groupTextMatches,
   splitHighlightSegments,
 } from '../utils/search-groups'
 
@@ -93,7 +94,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     }))
   })
 
-  const textResults = shallowRef<RankedIconMatch[] | null>(null)
+  const textResults = shallowRef<TextScores | null>(null)
   const sketchMatches = shallowRef<SketchSearchResult | null>(null)
 
   const hasFilterScope = computed(() => Boolean(
@@ -108,7 +109,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
 
   const sketchFilterIds = computed<ReadonlySet<string> | undefined>(() => {
     if (textResults.value !== null)
-      return new Set(textResults.value.map(m => m.id))
+      return new Set(textResults.value.ids)
     return iconSourceSet.value ?? undefined
   })
 
@@ -118,20 +119,8 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     if (!text && !sketch)
       return null
 
-    if (text && !sketch) {
-      return groupScoredMatches(
-        text.map((m): [string, SearchMatchDetail] => [
-          m.id,
-          {
-            score: m.score,
-            textScore: m.score,
-            matchedTerms: m.matchedTerms,
-            predictedFrom: m.predictedFrom,
-          },
-        ]),
-        { presorted: true },
-      )
-    }
+    if (text && !sketch)
+      return groupTextMatches(text)
 
     if (!text && sketch) {
       const allowed = iconSourceSet.value
@@ -154,16 +143,17 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     }
 
     // Both text search and drawing search are active: intersect and combine scores
-    const textById = new Map<string, RankedIconMatch>()
-    for (let i = 0; i < text!.length; i++)
-      textById.set(text![i].id, text![i])
+    const textById = new Map<string, number>()
+    for (let i = 0; i < text!.ids.length; i++)
+      textById.set(text!.ids[i], i)
 
     const combined: [string, SearchMatchDetail][] = []
     for (let i = 0; i < sketch!.matches.length; i++) {
       const s = sketch!.matches[i]
-      const t = textById.get(s.id)
-      if (!t)
+      const index = textById.get(s.id)
+      if (index === undefined)
         continue
+      const t = text!.matchAt(index)
       combined.push([
         s.id,
         {
@@ -206,14 +196,14 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
 
   let predictionIndex: ((pattern: string) => string[]) | undefined
 
-  async function runSearch(signal: AbortSignal, immediateResults?: string[]) {
+  async function runSearch(signal: AbortSignal, immediateResults?: TextScores) {
     const parts = searchParts.value
     const extended = useExtendedMatch.value
     const plain = isAll.value && !extended
     const typed = parts.join(' ')
 
     try {
-      const results = immediateResults ?? (plain
+      const results = immediateResults?.ids ?? (plain
         ? filterAll(typed)
         : await find(typed, extended))
       if (signal.aborted)
@@ -221,20 +211,19 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
 
       // The user writes fzf syntax, keep the query as typed while scoring matches cleanly
       if (/['^$!|]/.test(typed)) {
-        const scored = results.map(compileExtendedQuery(typed))
-        scored.sort((a, b) => b.score - a.score)
-        textResults.value = scored
+        const score = compileExtendedQuery(typed)
+        textResults.value = {
+          ids: results,
+          scores: Float64Array.from(results, id => score(id).score),
+          matchAt: i => score(results[i]),
+        }
         return
       }
 
-      const matches: [RankTerm, string[]][] = [
-        [
-          { parts, weight: 1 },
-          results,
-        ],
-      ]
+      const base = immediateResults ?? scoreText({ parts, weight: 1 }, results)
       if (!immediateResults)
-        textResults.value = rankIconsDetailed(matches)
+        textResults.value = base
+      const matches: [RankTerm, string[]][] = []
 
       // Rank the matches of the predicted words together with the matches of the typed text.
       // A close match of a predicted word comes before a loose match of the typed text.
@@ -281,7 +270,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
         ])
       }
       if (predictions.length)
-        textResults.value = rankIconsDetailed(matches)
+        textResults.value = mergePredictions(base, matches)
     }
     catch {
       // The search is canceled
@@ -322,17 +311,13 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     const canReuse = sameScope && cached && pattern.startsWith(cached.pattern)
     const results = filterAll(pattern, canReuse ? cached.results : iconSource.value)
     lastPlain = { pattern, results }
-    textResults.value = rankIconsDetailed([
-      [
-        { parts, weight: 1 },
-        results,
-      ],
-    ])
+    const base = scoreText({ parts, weight: 1 }, results)
+    textResults.value = base
 
     // Queue predictions after the browser has a chance to paint literal matches.
     let timer: ReturnType<typeof setTimeout>
     function schedulePredictions() {
-      timer = setTimeout(() => void runSearch(controller.signal, results), 0)
+      timer = setTimeout(() => void runSearch(controller.signal, base), 0)
     }
     if (typeof requestAnimationFrame === 'function' && !document.hidden) {
       const frame = requestAnimationFrame(schedulePredictions)
