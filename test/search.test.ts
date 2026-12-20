@@ -68,12 +68,22 @@ it('applies filters immediately and cancels pending work on a new query', async 
   await nextTick()
   expect(icons.value).toEqual(['mdi:house'])
   const signal = vi.mocked(predictWords).mock.calls[0][1]
-  route.query = { s: 'star' }
+  route.query = { s: 'star', category: 'Places' }
   await nextTick()
   expect(signal.aborted).toBe(true)
   route.query = {}
   await vi.advanceTimersByTimeAsync(250)
   expect(predictWords).toHaveBeenCalledTimes(1)
+})
+
+it('applies a scope change immediately when the query changes with it', async () => {
+  const { icons } = setup()
+  route.query = { s: 'home' }
+  await vi.runAllTimersAsync()
+  expect(icons.value).toEqual(['mdi:home'])
+  route.query = { s: 'mdi hou', category: 'Places' }
+  await vi.advanceTimersByTimeAsync(50)
+  expect(icons.value).toEqual(['mdi:house'])
 })
 
 it('narrows literal matches and restores the full source on deletion or scope changes', async () => {

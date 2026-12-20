@@ -299,7 +299,8 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     onCleanup(() => controller.abort())
 
     // Apply scope changes immediately, and debounce only when typing.
-    if (value === previous) {
+    const sameScope = category === prevCategory && variant === prevVariant && source === prevSource
+    if (value === previous || !sameScope) {
       void runSearch(controller.signal)
       return
     }
@@ -308,7 +309,6 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     if (isAll.value && !useExtendedMatch.value) {
       const pattern = parts.join(' ')
       const canReuse = cached && pattern.startsWith(cached.pattern)
-        && category === prevCategory && variant === prevVariant && source === prevSource
       immediateResults = filterAll(pattern, canReuse ? cached.results : iconSource.value)
       lastPlain = { pattern, results: immediateResults }
       textResults.value = rankIconsDetailed([
