@@ -230,8 +230,8 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
       const predictions = await predictWords(typed, signal)
       if (signal.aborted)
         return
-      // A small scope is cheaper to scan directly. Only index literal searches.
-      if (plain && !predictionIndex && predictions.length && iconSource.value.length >= 32768) {
+      // A small scope is cheaper to scan directly.
+      if (!predictionIndex && predictions.length && iconSource.value.length >= 32768) {
         const index = await buildPredictionIndex(iconSource.value, signal)
         if (signal.aborted)
           return
@@ -253,7 +253,11 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
               : part).join(' ')
         const found = plain
           ? findPrediction(pattern)
-          : await find(pattern, true)
+          // fzf needs the quoted word literally, so it only has to rank the icons that contain it
+          : (await new AsyncFzf(findPrediction(prediction.word.toLowerCase()), {
+              casing: 'case-insensitive',
+              match: asyncExtendedMatch,
+            }).find(pattern)).map(i => i.item)
         if (signal.aborted)
           return
         matches.push([
