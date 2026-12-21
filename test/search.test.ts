@@ -200,3 +200,22 @@ it('cancels a large fuzzy scan between batches when the query changes', async ()
   expect(icons.value).toEqual(['mdi:home'])
   expect(predictWords).toHaveBeenCalledExactlyOnceWith('home', expect.any(AbortSignal))
 })
+
+it('stops scheduling fzf batches when a prefiltered search is cleared', async () => {
+  const { collection } = setup()
+  // Finish prefiltering synchronously, but leave multiple fzf batches pending.
+  collection.value = {
+    id: 'all',
+    name: 'All',
+    icons: Array.from<string>({ length: 32768 }).fill('mdi:arrow-left'),
+  }
+  route.query = { s: 'arrow left' }
+  await nextTick()
+  expect(vi.getTimerCount()).toBe(1)
+
+  route.query = {}
+  await nextTick()
+  await vi.advanceTimersToNextTimerAsync()
+  expect(vi.getTimerCount()).toBe(0)
+  expect(predictWords).not.toHaveBeenCalled()
+})

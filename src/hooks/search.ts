@@ -34,10 +34,18 @@ function isFuzzyCandidate(id: string, parts: string[]) {
   return true
 }
 
-function extendedFinder(ids: string[]) {
+function extendedFinder(ids: string[], signal?: AbortSignal) {
   return new AsyncFzf(ids, {
     casing: 'case-insensitive',
-    match: asyncExtendedMatch,
+    match(query, token) {
+      // fzf checks this token before each batch. A prefiltered finder is
+      // specific to one query, so a replacement search cannot cancel it by reuse.
+      return (asyncExtendedMatch<string>).call(this, query, {
+        get cancelled() {
+          return token.cancelled || !!signal?.aborted
+        },
+      })
+    },
   })
 }
 
@@ -237,7 +245,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
         if (matches || /[^a-z0-9:-]/.test(id))
           candidates.push(id)
       }
-      return (await extendedFinder(candidates).find(pattern)).map(i => i.item)
+      return (await extendedFinder(candidates, signal).find(pattern)).map(i => i.item)
     }
     const finder = extended ? fzf : fzfFast
     const result = await finder.value.find(pattern)
