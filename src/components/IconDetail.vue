@@ -10,7 +10,7 @@ import { resolveLicenseUrl } from '../utils/collection-license'
 import { isLowContrast } from '../utils/color'
 import { dataUrlToBlob } from '../utils/dataUrlToBlob'
 import { Download, getIconSnippet, SnippetMap, toComponentName } from '../utils/icons'
-import { cleanupQuery } from '../utils/query'
+import { cleanupQuery, firstQueryValue } from '../utils/query'
 
 const props = defineProps<{
   icon: string
@@ -32,7 +32,7 @@ const router = useRouter()
 
 const similarScope = computed<SimilarScope>({
   get() {
-    const q = route.query.similar
+    const q = firstQueryValue(route.query.similar)
     if (q === 'all' || q === 'favorites')
       return q
     return 'collection'

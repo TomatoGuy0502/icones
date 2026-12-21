@@ -2,7 +2,7 @@
 // The icons of the icon set's page, for the `icons` outlet of `collectionView`
 import type { SketchIndex } from 'sketch-svg-match'
 import { IconSetKey } from '../hooks'
-import { activeMode, bags, iconSize, listType, sketchAlgorithm } from '../store'
+import { activeMode, bags, iconSize, sketchAlgorithm } from '../store'
 import {
   ensureAliasIndex,
   findRelatedIconsInIndex,
@@ -238,7 +238,7 @@ function ensureFilled() {
     return
   const rowH = Math.max(iconSize.value, 20) + 16
   const width = rootRect?.width ?? window.innerWidth
-  const approxCols = listType.value === 'list'
+  const approxCols = viewMode.value === 'list'
     ? Math.max(1, Math.floor(width / 220))
     : Math.max(1, Math.floor(width / (iconSize.value + 16)))
   const neededRows = Math.ceil(gap / rowH) + 2
@@ -273,7 +273,7 @@ watch([
       :related="relatedIcons"
       :icon-size="iconSize"
       :style="{ fontSize: `${iconSize}px` }"
-      :display="listType"
+      :display="viewMode"
       :search="search"
       :namespace="namespace"
       :toggle="activeMode === 'select'"

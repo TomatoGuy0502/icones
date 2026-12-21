@@ -9,7 +9,7 @@ import { computed, markRaw, shallowRef, watch } from 'vue'
 import { specialTabs } from '../data'
 import { arrayIntersection, arrayUnion, filterCollectionIcons } from '../utils/filters'
 import { predictWords } from '../utils/predict'
-import { cleanupQuery, parseQueryList, serializeQueryList } from '../utils/query'
+import { cleanupQuery, firstQueryValue, parseQueryList, serializeQueryList } from '../utils/query'
 import { compileExtendedQuery, rankIconsDetailed } from '../utils/rank'
 import {
   combineSearchAndSketchScores,
@@ -53,7 +53,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
   })
   const search = computed({
     get() {
-      return route.query.s as string || ''
+      return firstQueryValue(route.query.s)
     },
     set(value: string) {
       router.replace({

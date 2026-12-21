@@ -63,7 +63,7 @@ import {
   getLicenseGroup,
   LICENSE_GROUPS,
 } from '../utils/collection-license'
-import { cleanupQuery } from '../utils/query'
+import { cleanupQuery, firstQueryValue } from '../utils/query'
 
 const SKETCH_ALGORITHMS: readonly SketchAlgorithm[] = [
   'hybrid',
@@ -79,20 +79,9 @@ onMounted(() => {
   void syncCachedCollections()
 })
 
-function firstQuery(value: unknown): string {
-  if (Array.isArray(value)) {
-    return typeof value[0] === 'string'
-      ? value[0]
-      : ''
-  }
-  return typeof value === 'string'
-    ? value
-    : ''
-}
-
 const activeTab = computed<SettingsTab>({
   get() {
-    const raw = firstQuery(route.query.tab)
+    const raw = firstQueryValue(route.query.tab)
     return (SETTINGS_TABS as readonly string[]).includes(raw)
       ? raw as SettingsTab
       : 'general'
@@ -105,10 +94,10 @@ const activeTab = computed<SettingsTab>({
           ? ''
           : tab,
         filter: tab === 'collections'
-          ? firstQuery(route.query.filter)
+          ? firstQueryValue(route.query.filter)
           : '',
         q: tab === 'collections'
-          ? firstQuery(route.query.q)
+          ? firstQueryValue(route.query.q)
           : '',
       }),
     })
@@ -117,7 +106,7 @@ const activeTab = computed<SettingsTab>({
 
 const collectionFilter = computed<CollectionFilter>({
   get() {
-    const raw = firstQuery(route.query.filter)
+    const raw = firstQueryValue(route.query.filter)
     return (COLLECTION_FILTERS as readonly string[]).includes(raw)
       ? raw as CollectionFilter
       : 'all'
@@ -137,7 +126,7 @@ const collectionFilter = computed<CollectionFilter>({
 
 const collectionSearch = computed<string>({
   get() {
-    return firstQuery(route.query.q)
+    return firstQueryValue(route.query.q)
   },
   set(q) {
     router.replace({

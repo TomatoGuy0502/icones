@@ -48,7 +48,7 @@ import { toggleDark } from '../utils/dark'
 import { isGraphViewSupported } from '../utils/icon-graph'
 import { getIconSnippet } from '../utils/icons'
 import { PackIconFont, PackJsonZip, PackSvgZip } from '../utils/pack'
-import { cleanupQuery } from '../utils/query'
+import { cleanupQuery, firstQueryValue, resolveCollectionViewMode } from '../utils/query'
 import { isEncodedSketchQuery } from '../utils/sketch-query'
 
 const props = defineProps<{
@@ -65,17 +65,14 @@ const showBag = ref(false)
 const copied = ref(false)
 const current = computed({
   get() {
-    return (route.query.icon as string) || ''
+    return firstQueryValue(route.query.icon)
   },
   set(value) {
-    router.replace({
-      query: cleanupQuery({
-        ...route.query,
-        icon: value,
-        similar: value
-          ? (route.query.similar as string || '')
-          : '',
-      }),
+    void replaceQuery({
+      icon: value,
+      similar: value
+        ? firstQueryValue(route.query.similar)
+        : '',
     })
   },
 })
@@ -95,25 +92,15 @@ const {
 } = getSearchResults()
 const loading = isCurrentCollectionLoading()
 
-const rawDrawQuery = computed(() => {
-  const raw = Array.isArray(route.query.draw)
-    ? route.query.draw[0]
-    : route.query.draw
-  return typeof raw === 'string'
-    ? raw
-    : ''
-})
+const rawDrawQuery = computed(() => firstQueryValue(route.query.draw))
 
 const drawOpen = computed({
   get() {
     return rawDrawQuery.value !== '0' && rawDrawQuery.value !== 'false'
   },
   set(value: boolean) {
-    router.replace({
-      query: cleanupQuery({
-        ...route.query,
-        draw: value ? '' : '0',
-      }),
+    void replaceQuery({
+      draw: value ? '' : '0',
     })
   },
 })
@@ -130,11 +117,10 @@ const sketchQuery = computed({
     const nextDraw = value || (drawOpen.value ? '' : '0')
     if (rawDrawQuery.value === nextDraw)
       return
-    router.replace({
-      query: cleanupQuery({
-        ...route.query,
-        draw: nextDraw,
-      }),
+    void replaceQuery({
+      draw: nextDraw,
+      icon: '',
+      similar: '',
     })
   },
 })
@@ -170,23 +156,9 @@ const graphEnabled = computed(() => isGraphViewSupported({
   collectionId: routeCollectionId.value,
   collectionCategory: routeCollectionCategory.value,
 }))
-const rawViewQuery = computed(() => {
-  const raw = Array.isArray(route.query.view)
-    ? route.query.view[0]
-    : route.query.view
-  return typeof raw === 'string'
-    ? raw
-    : ''
-})
+const rawViewQuery = computed(() => firstQueryValue(route.query.view))
 
-const rawLegacyFocusQuery = computed(() => {
-  const raw = Array.isArray(route.query.focus)
-    ? route.query.focus[0]
-    : route.query.focus
-  return typeof raw === 'string'
-    ? raw
-    : ''
-})
+const rawLegacyFocusQuery = computed(() => firstQueryValue(route.query.focus))
 
 async function replaceQuery(patch: Record<string, string>): Promise<void> {
   await router.replace({
@@ -217,13 +189,12 @@ watch(rawViewQuery, (raw) => {
     preferGraphView.value = false
 }, { immediate: true })
 
-const viewMode = computed<CollectionListType>(() => {
-  if (graphEnabled.value && (rawViewQuery.value === 'graph' || (!rawViewQuery.value && preferGraphView.value)))
-    return 'graph'
-  return listType.value === 'list'
-    ? 'list'
-    : 'grid'
-})
+const viewMode = computed<CollectionListType>(() => resolveCollectionViewMode({
+  rawView: rawViewQuery.value,
+  listType: listType.value,
+  preferGraph: preferGraphView.value,
+  graphEnabled: graphEnabled.value,
+}))
 
 // Keep `?view=graph` in the URL when returning to a supported collection while graph mode is preferred
 watch([graphEnabled, preferGraphView, rawViewQuery], ([enabled, preferred, raw]) => {
@@ -237,9 +208,7 @@ const effectiveDetailMode = computed(() => viewMode.value === 'graph'
 
 const graphSearchOnly = computed({
   get() {
-    const raw = Array.isArray(route.query.searchOnly)
-      ? route.query.searchOnly[0]
-      : route.query.searchOnly
+    const raw = firstQueryValue(route.query.searchOnly)
     return raw === '1' || raw === 'true'
   },
   set(value: boolean) {
@@ -258,7 +227,7 @@ function selectIcon(nextIcon: string) {
   void replaceQuery({
     icon: normalized,
     similar: normalized
-      ? (route.query.similar as string || '')
+      ? firstQueryValue(route.query.similar)
       : '',
   })
 }
@@ -268,7 +237,7 @@ function setList(next: CollectionListType) {
     if (!graphEnabled.value)
       return
     preferGraphView.value = true
-    if (route.query.view !== 'graph')
+    if (rawViewQuery.value !== 'graph')
       void replaceQuery({ view: 'graph' })
     return
   }
@@ -323,12 +292,6 @@ watch(
 
 watch(namespace, () => {
   max.value = maxMap.get(namespace.value) || 200
-})
-
-// Only reset selection when the inputs change. Async sketch results can refresh after opening an icon.
-watch([search, sketchQuery], () => {
-  if (current.value)
-    selectIcon('')
 })
 
 function onCopy(status: boolean) {
@@ -663,7 +626,15 @@ const options = computed(() => ({
   showCollections: showCollections.value,
   showIcons: showIcons.value,
   iconsLoading: iconsLoading.value,
-  setSearch: (value: string) => search.value = value,
+  setSearch: (value: string) => {
+    if (value === search.value)
+      return
+    void replaceQuery({
+      s: value,
+      icon: '',
+      similar: '',
+    })
+  },
   setCategories: (value: string[]) => categories.value = value,
   setVariants: (value: string[]) => variants.value = value,
   setSize: (size: number) => iconSize.value = clampIconSize(size),
@@ -813,7 +784,7 @@ const drawerOptions = computed(() => ({
   isHome: isHome.value,
   search: categorySearch.value,
   favorites: favoritedCollectionIds.value,
-  query: (route.query.s as string) || '',
+  query: search.value,
   draw: drawOpen.value
     ? (sketchQuery.value || true)
     : false,

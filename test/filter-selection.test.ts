@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { toggleFilterSelection } from '../src/sekiso/behavior/collection'
 import { arrayUnion, filterCollectionIcons } from '../src/utils/filters'
-import { cleanupQuery, parseQueryList, serializeQueryList } from '../src/utils/query'
+import { cleanupQuery, firstQueryValue, parseQueryList, resolveCollectionViewMode, serializeQueryList } from '../src/utils/query'
 
 describe('query list helpers', () => {
   it('parses single, comma-separated, and array query values', () => {
@@ -34,6 +34,61 @@ describe('query list helpers', () => {
       s: 'home',
       draw: '0',
     })
+  })
+
+  it('extracts the first string value safely in firstQueryValue', () => {
+    expect(firstQueryValue(undefined)).toBe('')
+    expect(firstQueryValue(null)).toBe('')
+    expect(firstQueryValue('')).toBe('')
+    expect(firstQueryValue('home')).toBe('home')
+    expect(firstQueryValue(['home', 'arrow'])).toBe('home')
+    expect(firstQueryValue([null, 'arrow'])).toBe('arrow')
+    expect(firstQueryValue([null, null])).toBe('')
+    expect(firstQueryValue([])).toBe('')
+  })
+
+  it('resolves explicit ?view=grid|list|graph and saved listType in resolveCollectionViewMode', () => {
+    expect(resolveCollectionViewMode({
+      rawView: 'list',
+      listType: 'grid',
+      preferGraph: false,
+      graphEnabled: true,
+    })).toBe('list')
+
+    expect(resolveCollectionViewMode({
+      rawView: 'grid',
+      listType: 'list',
+      preferGraph: true,
+      graphEnabled: true,
+    })).toBe('grid')
+
+    expect(resolveCollectionViewMode({
+      rawView: 'graph',
+      listType: 'grid',
+      preferGraph: false,
+      graphEnabled: true,
+    })).toBe('graph')
+
+    expect(resolveCollectionViewMode({
+      rawView: 'graph',
+      listType: 'list',
+      preferGraph: false,
+      graphEnabled: false,
+    })).toBe('list')
+
+    expect(resolveCollectionViewMode({
+      rawView: '',
+      listType: 'grid',
+      preferGraph: true,
+      graphEnabled: true,
+    })).toBe('graph')
+
+    expect(resolveCollectionViewMode({
+      rawView: '',
+      listType: 'list',
+      preferGraph: false,
+      graphEnabled: true,
+    })).toBe('list')
   })
 })
 

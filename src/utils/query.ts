@@ -1,3 +1,5 @@
+export type CollectionViewMode = 'grid' | 'list' | 'graph'
+
 export function cleanupQuery(query: Record<string, string | undefined | null | (string | null)[]>) {
   for (const key of Object.keys(query)) {
     const value = query[key]
@@ -5,6 +7,29 @@ export function cleanupQuery(query: Record<string, string | undefined | null | (
       delete query[key]
   }
   return query
+}
+
+export function firstQueryValue(value: string | null | undefined | (string | null)[]): string {
+  if (Array.isArray(value))
+    return value.find((entry): entry is string => typeof entry === 'string') ?? ''
+  return typeof value === 'string'
+    ? value
+    : ''
+}
+
+export function resolveCollectionViewMode(options: {
+  rawView: string
+  listType: string
+  preferGraph: boolean
+  graphEnabled: boolean
+}): CollectionViewMode {
+  if (options.graphEnabled && (options.rawView === 'graph' || (!options.rawView && options.preferGraph)))
+    return 'graph'
+  if (options.rawView === 'grid' || options.rawView === 'list')
+    return options.rawView
+  return options.listType === 'list'
+    ? 'list'
+    : 'grid'
 }
 
 export function parseQueryList(value: string | null | undefined | (string | null)[]): string[] {
