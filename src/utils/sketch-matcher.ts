@@ -3,7 +3,7 @@ import type { SearchGroupId } from './search-groups'
 import type { SketchSearchResult } from './sketch-groups'
 import type { SketchIndexSource } from './sketch-search'
 import { match } from 'sketch-svg-match'
-import { matchSketchByGroups } from './sketch-groups'
+import { createGroupedSketchMatcher } from './sketch-groups'
 
 export interface SketchMatchResult {
   ids: string[]
@@ -11,7 +11,10 @@ export interface SketchMatchResult {
 }
 
 export interface SketchGroupedMatchOptions {
+  /** Filters are immutable snapshots. Replace the set when membership changes. */
   filterIds?: ReadonlySet<string>
+  /** Advance when strokes change. Omit to always rescore the drawing. */
+  strokeRevision?: number
   includeBelowMinScore?: boolean
 }
 
@@ -43,6 +46,8 @@ export interface MatchGroupedRequestMessage {
   indexIds: number[]
   strokes: Stroke[]
   filterIds?: string[]
+  reuseFilter?: boolean
+  strokeRevision?: number
   includeBelowMinScore?: boolean
 }
 
@@ -108,6 +113,8 @@ export function registerSketchMatchWorker(scope?: SketchMatchWorkerScopeLike): v
     throw new Error('Sketch match worker global scope is unavailable')
 
   const indexStore = new Map<number, SketchIndex>()
+  let matchGrouped = createGroupedSketchMatcher()
+  let filter: ReadonlySet<string> | undefined
 
   target.addEventListener('message', (event) => {
     const data = event.data
@@ -116,6 +123,8 @@ export function registerSketchMatchWorker(scope?: SketchMatchWorkerScopeLike): v
 
     if (data.type === 'clear') {
       indexStore.clear()
+      matchGrouped = createGroupedSketchMatcher()
+      filter = undefined
       return
     }
 
@@ -171,14 +180,16 @@ export function registerSketchMatchWorker(scope?: SketchMatchWorkerScopeLike): v
             indexes.push(idx)
         }
         const t0 = performance.now()
-        const result = indexes.length
-          ? matchSketchByGroups(indexes, strokes, {
-              filterIds: filterIds
-                ? new Set(filterIds)
-                : undefined,
-              includeBelowMinScore,
-            })
-          : { matches: [] }
+        if (!data.reuseFilter) {
+          filter = filterIds
+            ? new Set(filterIds)
+            : undefined
+        }
+        const result = matchGrouped(indexes, strokes, {
+          filterIds: filter,
+          strokeRevision: data.strokeRevision,
+          includeBelowMinScore,
+        })
         const elapsedMs = performance.now() - t0
         target.postMessage({
           type: 'match-grouped-result',
@@ -216,25 +227,14 @@ function matchSynchronously(source: SketchIndexSource, strokes: Stroke[], limit:
   }
 }
 
-function matchGroupedSynchronously(
-  source: SketchIndexSource,
-  strokes: Stroke[],
-  options?: SketchGroupedMatchOptions,
-): SketchGroupedMatchResult {
-  const t0 = performance.now()
-  const result = matchSketchByGroups(source, strokes, options)
-  return {
-    ...result,
-    elapsedMs: performance.now() - t0,
-  }
-}
-
 /**
  * Create a lazy Web Worker RPC client for running `sketch-svg-match` queries off the main thread.
  * Syncs `SketchIndex` chunks incrementally and falls back to synchronous matching when Web Workers are unavailable.
  */
 export function createWorkerSketchMatcher(createWorker: () => SketchMatchWorkerLike): WorkerSketchMatcher {
   let workerInstance: SketchMatchWorkerLike | null = null
+  let syncedFilter: ReadonlySet<string> | undefined
+  let fallback = createGroupedSketchMatcher()
   let nextRequestId = 1
   let nextIndexId = 1
   const indexIds = new WeakMap<SketchIndex, number>()
@@ -259,6 +259,7 @@ export function createWorkerSketchMatcher(createWorker: () => SketchMatchWorkerL
     if (!workerInstance) {
       try {
         workerInstance = createWorker()
+        syncedFilter = undefined
         workerInstance.addEventListener('message', (event) => {
           const { type, requestId, ids, matches, groupTotals, elapsedMs, error } = event.data
           const pending = pendingRequests.get(requestId)
@@ -357,10 +358,13 @@ export function createWorkerSketchMatcher(createWorker: () => SketchMatchWorkerL
     },
     async matchGrouped(source, strokes, options) {
       const worker = getWorker()
-      if (!worker)
-        return matchGroupedSynchronously(source, strokes, options)
-
       const indexes = normalizeIndexes(source)
+      if (!worker) {
+        const t0 = performance.now()
+        const result = fallback(indexes, strokes, options)
+        return { ...result, elapsedMs: performance.now() - t0 }
+      }
+
       if (!indexes.length)
         return { matches: [], elapsedMs: 0 }
 
@@ -369,24 +373,33 @@ export function createWorkerSketchMatcher(createWorker: () => SketchMatchWorkerL
 
       return await new Promise<SketchGroupedMatchResult>((resolve, reject) => {
         pendingRequests.set(requestId, { resolve, reject })
+        const filter = options?.filterIds
+        const reuseFilter = !!filter && filter === syncedFilter
         worker.postMessage({
           type: 'match-grouped',
           requestId,
           indexIds: keepIds,
           strokes,
-          filterIds: options?.filterIds
-            ? Array.from(options.filterIds)
+          strokeRevision: options?.strokeRevision,
+          reuseFilter,
+          filterIds: filter && !reuseFilter
+            ? Array.from(filter)
             : undefined,
           includeBelowMinScore: options?.includeBelowMinScore,
         })
+        syncedFilter = filter
       })
     },
     clear() {
+      fallback = createGroupedSketchMatcher()
+      syncedFilter = undefined
       if (workerInstance && syncedIds.size > 0)
         workerInstance.postMessage({ type: 'clear' })
       syncedIds.clear()
     },
     dispose() {
+      fallback = createGroupedSketchMatcher()
+      syncedFilter = undefined
       if (workerInstance) {
         workerInstance.terminate()
         workerInstance = null

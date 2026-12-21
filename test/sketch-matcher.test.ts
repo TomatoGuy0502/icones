@@ -7,6 +7,7 @@ import type {
 } from '../src/utils/sketch-matcher'
 import { createIndex } from 'sketch-svg-match'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createGroupedSketchMatcher, matchSketchByGroups } from '../src/utils/sketch-groups'
 import {
   areStringArraysEqual,
   computeLiveRefreshPolicy,
@@ -219,6 +220,107 @@ describe('worker sketch matcher', () => {
     })
     expect(filtered.matches.map(m => m.id).sort()).toEqual(['circle', 'square-filled'])
     matcher.dispose()
+  })
+
+  it.each([true, false])('only scores appended chunks and keeps earlier results intact (worker: %s)', async (worker) => {
+    vi.stubGlobal('Worker', worker
+      ? class MockWorker {}
+      : undefined)
+    const pair = createMockWorkerPair()
+    const matcher = createWorkerSketchMatcher(() => pair.workerClient)
+    const first = createIndex(sampleIcons.slice(0, 2))
+    const readVectors = vi.fn(() => first.vectors)
+    const a = {
+      ...first,
+      get vectors() { return readVectors() },
+    }
+    const b = createIndex(sampleIcons.slice(2))
+    const before = await matcher.matchGrouped(a, plusStrokes, { strokeRevision: 1 })
+    expect(readVectors).toHaveBeenCalledTimes(1)
+    const result = await matcher.matchGrouped([a, b], plusStrokes, { strokeRevision: 1 })
+    expect(readVectors).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject(matchSketchByGroups([first, b], plusStrokes))
+    expect(before).toMatchObject(matchSketchByGroups(first, plusStrokes))
+
+    const changed = await matcher.matchGrouped([a, b], circleStrokes, { strokeRevision: 2 })
+    expect(readVectors).toHaveBeenCalledTimes(2)
+    expect(changed).toMatchObject(matchSketchByGroups([first, b], circleStrokes))
+    const reordered = await matcher.matchGrouped([b, a], circleStrokes, { strokeRevision: 2 })
+    expect(readVectors).toHaveBeenCalledTimes(3)
+    expect(reordered).toMatchObject(matchSketchByGroups([b, first], circleStrokes))
+    matcher.dispose()
+  })
+
+  it('sends the filter once, replaces it on change and resends it after clearing', async () => {
+    vi.stubGlobal('Worker', class MockWorker {})
+    const pair = createMockWorkerPair()
+    const matcher = createWorkerSketchMatcher(() => pair.workerClient)
+    const a = createIndex(sampleIcons.slice(0, 2))
+    const b = createIndex(sampleIcons.slice(2))
+    const options = {
+      filterIds: new Set(['circle', 'square-filled']),
+      includeBelowMinScore: true,
+      strokeRevision: 1,
+    }
+    const first = await matcher.matchGrouped(a, plusStrokes, options)
+    const second = await matcher.matchGrouped([a, b], plusStrokes, options)
+    expect(first.matches.map(m => m.id)).toEqual(['circle'])
+    expect(second.matches).toEqual(matchSketchByGroups([a, b], plusStrokes, options).matches)
+    const next = { ...options, strokeRevision: 2 }
+    const changed = await matcher.matchGrouped([a, b], circleStrokes, next)
+    expect(changed.matches).toEqual(matchSketchByGroups([a, b], circleStrokes, options).matches)
+    const requests = pair.postedRequests.filter(m => m.type === 'match-grouped')
+    expect(requests.map(m => m.filterIds)).toEqual([
+      ['circle', 'square-filled'],
+      undefined,
+      undefined,
+    ])
+    matcher.clear()
+    await matcher.matchGrouped(a, circleStrokes, next)
+    expect(pair.postedRequests.at(-1)).toMatchObject({
+      filterIds: ['circle', 'square-filled'],
+    })
+    const empty = await matcher.matchGrouped(a, circleStrokes, {
+      ...next,
+      filterIds: new Set(),
+    })
+    expect(empty.matches).toEqual([])
+    const unfiltered = await matcher.matchGrouped(a, circleStrokes, { strokeRevision: 2 })
+    expect(unfiltered).toMatchObject(matchSketchByGroups(a, circleStrokes))
+    matcher.dispose()
+  })
+
+  it('reuses matching row positions across drawings and preserves capped tie order', () => {
+    const chunks = [0, 1].map(n => createIndex(Array.from({ length: 100 }, (_, i) => ({
+      ...sampleIcons[0],
+      id: `plus-${n}-${i}`,
+    })), { algorithm: 'dhash' }))
+    const filterIds = new Set(chunks.flatMap(c => c.ids))
+    const has = vi.spyOn(filterIds, 'has')
+    const run = createGroupedSketchMatcher()
+    run([chunks[0]], plusStrokes, { strokeRevision: 1, filterIds })
+    const result = run(chunks, plusStrokes, { strokeRevision: 1, filterIds })
+    expect(result).toEqual(matchSketchByGroups(chunks, plusStrokes))
+    expect(result.groupTotals?.['90']).toBe(200)
+    expect(result.matches).toHaveLength(150)
+    run(chunks, circleStrokes, { strokeRevision: 2, filterIds })
+    expect(has).toHaveBeenCalledTimes(200)
+    const subset = run(chunks, circleStrokes, {
+      strokeRevision: 2,
+      filterIds: new Set(['plus-1-99']),
+      includeBelowMinScore: true,
+    })
+    expect(subset.matches.map(m => m.id)).toEqual(['plus-1-99'])
+  })
+
+  it('rescores unversioned sketches and resets when score grouping changes', () => {
+    const idx = createIndex(sampleIcons)
+    const run = createGroupedSketchMatcher()
+    run([idx], plusStrokes)
+    expect(run([idx], circleStrokes)).toEqual(matchSketchByGroups(idx, circleStrokes))
+    run([idx], plusStrokes, { strokeRevision: 1 })
+    const options = { strokeRevision: 1, includeBelowMinScore: true }
+    expect(run([idx], plusStrokes, options)).toEqual(matchSketchByGroups(idx, plusStrokes, options))
   })
 
   it('falls back to synchronous matching when Worker is unavailable', async () => {

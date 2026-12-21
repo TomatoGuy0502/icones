@@ -412,6 +412,7 @@ function dispatchMatch(immediate: boolean) {
   lastMatchDispatchAt = performance.now()
 
   void sketchMatcher.matchGrouped(index, scaled, {
+    strokeRevision: revision,
     filterIds: sketchFilterIds.value,
     includeBelowMinScore: hasTextSearch.value,
   })

@@ -1,4 +1,4 @@
-import type { SketchIndex, SketchMatch, Stroke } from 'sketch-svg-match'
+import type { PreparedQuery, SketchIndex, SketchMatch, Stroke } from 'sketch-svg-match'
 import type { SearchGroupConfig, SearchGroupId } from './search-groups'
 import { prepareQuery } from 'sketch-svg-match'
 import { SEARCH_GROUPS, SEARCH_MIN_SCORE } from './search-groups'
@@ -56,6 +56,14 @@ function hammingDistance(qVecs: Uint8Array, vecs: Uint8Array, base: number, dims
   return diff
 }
 
+interface GroupOptions {
+  filterIds?: ReadonlySet<string>
+  includeBelowMinScore?: boolean
+  groups?: readonly SearchGroupConfig[]
+  /** Advance whenever the sketch changes. Omit to disable incremental scoring. */
+  strokeRevision?: number
+}
+
 /**
  * Match freehand sketch strokes against one or more `SketchIndex` chunks in a single pass,
  * removing the fixed global 150-icon limit and applying per-tier limits instead:
@@ -70,24 +78,82 @@ function hammingDistance(qVecs: Uint8Array, vecs: Uint8Array, base: number, dims
 export function matchSketchByGroups(
   indexOrIndexes: SketchIndex | readonly SketchIndex[],
   strokes: readonly Stroke[],
-  options: {
-    filterIds?: ReadonlySet<string>
-    includeBelowMinScore?: boolean
-    groups?: readonly SearchGroupConfig[]
-  } = {},
+  options: GroupOptions = {},
 ): SketchSearchResult {
   const indexes = Array.isArray(indexOrIndexes)
     ? indexOrIndexes
-    : [indexOrIndexes]
-  const first = indexes.find(idx => idx.ids.length > 0)
-  if (!first)
-    return { matches: [] }
+    : [indexOrIndexes as SketchIndex]
+  return createGroupedSketchMatcher()(indexes, strokes, options)
+}
 
-  const query = prepareQuery(strokes, { algorithm: first.algorithm })
-  if (!query)
-    return { matches: [] }
+// One matcher per worker (or synchronous fallback). Retain only the current
+// filter and drawing. Ordered appends preserve the original tie-breaking order.
+export function createGroupedSketchMatcher() {
+  let filter: ReadonlySet<string> | undefined
+  let rows = new WeakMap<SketchIndex, number[]>()
+  let current: {
+    indexes: readonly SketchIndex[]
+    revision: number | undefined
+    includeAll: boolean
+    groups?: readonly SearchGroupConfig[]
+    accumulator: ReturnType<typeof createAccumulator>
+  } | undefined
 
-  const filterIds = options.filterIds
+  function selectedRows(index: SketchIndex) {
+    if (!filter)
+      return
+    let selected = rows.get(index)
+    if (!selected) {
+      selected = []
+      for (let i = 0; i < index.ids.length; i++) {
+        if (filter.has(index.ids[i]))
+          selected.push(i)
+      }
+      rows.set(index, selected)
+    }
+    return selected
+  }
+
+  return (indexes: readonly SketchIndex[], strokes: readonly Stroke[], options: GroupOptions = {}): SketchSearchResult => {
+    if (filter !== options.filterIds) {
+      filter = options.filterIds
+      rows = new WeakMap()
+      current = undefined
+    }
+
+    const revision = options.strokeRevision
+    const includeAll = Boolean(options.includeBelowMinScore)
+    if (
+      !current
+      || revision === undefined
+      || current.revision !== revision
+      || current.includeAll !== includeAll
+      || current.groups !== options.groups
+      || !current.indexes.every((idx, i) => indexes[i] === idx)
+    ) {
+      const first = indexes.find(idx => idx.ids.length)
+      const query = first && prepareQuery(strokes, { algorithm: first.algorithm })
+      if (!query) {
+        current = undefined
+        return { matches: [] }
+      }
+      current = {
+        indexes: [],
+        revision,
+        includeAll,
+        groups: options.groups,
+        accumulator: createAccumulator(query, options),
+      }
+    }
+
+    for (let i = current.indexes.length; i < indexes.length; i++)
+      current.accumulator.add(indexes[i], selectedRows(indexes[i]))
+    current.indexes = indexes.slice()
+    return current.accumulator.result()
+  }
+}
+
+function createAccumulator(query: PreparedQuery, options: GroupOptions) {
   const includeAll = Boolean(options.includeBelowMinScore)
 
   const configs = options.groups ?? SEARCH_GROUPS
@@ -145,13 +211,10 @@ export function matchSketchByGroups(
     }
   }
 
-  for (let c = 0; c < indexes.length; c++) {
-    const idx = indexes[c]
-    const count = idx.ids.length
-    if (count === 0)
-      continue
-    if (idx.algorithm !== query.algorithm || idx.dims !== query.dims)
-      continue
+  function add(idx: SketchIndex, rows?: number[]) {
+    const count = rows?.length ?? idx.ids.length
+    if (!count || idx.algorithm !== query.algorithm || idx.dims !== query.dims)
+      return
 
     const ids = idx.ids
     const dims = idx.dims
@@ -160,10 +223,9 @@ export function matchSketchByGroups(
       const vecs = idx.vectors as Uint8Array
       const qVecs = query.vectors as Uint8Array
       const invBits = 1 / (dims * 8)
-      for (let i = 0; i < count; i++) {
+      for (let row = 0; row < count; row++) {
+        const i = rows?.[row] ?? row
         const id = ids[i]
-        if (filterIds && !filterIds.has(id))
-          continue
         const sim = 1 - hammingDistance(qVecs, vecs, i * dims, dims) * invBits
         record(id, sim)
       }
@@ -174,13 +236,12 @@ export function matchSketchByGroups(
       const qVecs = query.vectors as Int8Array
       const qNorm = query.norms?.[0] ?? 0
       if (!norms || qNorm < 1e-8)
-        continue
+        return
       const invQNorm = 1 / qNorm
       const dims8 = dims & -8
-      for (let i = 0; i < count; i++) {
+      for (let row = 0; row < count; row++) {
+        const i = rows?.[row] ?? row
         const id = ids[i]
-        if (filterIds && !filterIds.has(id))
-          continue
         const norm = norms[i]
         if (norm < 1e-8)
           continue
@@ -191,35 +252,41 @@ export function matchSketchByGroups(
     }
   }
 
-  if (includeAll) {
-    allMatches.sort((a, b) => b.score - a.score)
-    return { matches: allMatches }
+  function result(): SketchSearchResult {
+    if (includeAll) {
+      allMatches.sort((a, b) => b.score - a.score)
+      return {
+        matches: allMatches.slice(),
+      }
+    }
+
+    bucket95.sort((a, b) => b.score - a.score)
+    if (bucket90.length < limit90)
+      bucket90.sort((a, b) => b.score - a.score)
+    if (bucket75.length < limit75)
+      bucket75.sort((a, b) => b.score - a.score)
+    if (bucket50.length < limit50)
+      bucket50.sort((a, b) => b.score - a.score)
+    if (bucket30.length < limit30)
+      bucket30.sort((a, b) => b.score - a.score)
+
+    return {
+      matches: [
+        ...bucket95,
+        ...bucket90,
+        ...bucket75,
+        ...bucket50,
+        ...bucket30,
+      ],
+      groupTotals: {
+        95: total95,
+        90: total90,
+        75: total75,
+        50: total50,
+        30: total30,
+      },
+    }
   }
 
-  bucket95.sort((a, b) => b.score - a.score)
-  if (bucket90.length < limit90)
-    bucket90.sort((a, b) => b.score - a.score)
-  if (bucket75.length < limit75)
-    bucket75.sort((a, b) => b.score - a.score)
-  if (bucket50.length < limit50)
-    bucket50.sort((a, b) => b.score - a.score)
-  if (bucket30.length < limit30)
-    bucket30.sort((a, b) => b.score - a.score)
-
-  return {
-    matches: [
-      ...bucket95,
-      ...bucket90,
-      ...bucket75,
-      ...bucket50,
-      ...bucket30,
-    ],
-    groupTotals: {
-      95: total95,
-      90: total90,
-      75: total75,
-      50: total50,
-      30: total30,
-    },
-  }
+  return { add, result }
 }
