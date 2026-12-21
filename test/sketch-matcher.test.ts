@@ -313,6 +313,19 @@ describe('worker sketch matcher', () => {
     expect(subset.matches.map(m => m.id)).toEqual(['plus-1-99'])
   })
 
+  it.each([true, false])('isolates cached matches from caller edits (includeBelowMinScore: %s)', async (includeBelowMinScore) => {
+    vi.stubGlobal('Worker', undefined)
+    const matcher = createWorkerSketchMatcher(vi.fn())
+    const index = createIndex(sampleIcons)
+    const options = { strokeRevision: 1, includeBelowMinScore }
+    const first = await matcher.matchGrouped(index, plusStrokes, options)
+    first.matches[0].id = 'edited'
+    first.matches[0].score = -1
+    const next = await matcher.matchGrouped(index, plusStrokes, options)
+    expect(next.matches).toEqual(matchSketchByGroups(index, plusStrokes, options).matches)
+    matcher.dispose()
+  })
+
   it('rescores unversioned sketches and resets when score grouping changes', () => {
     const idx = createIndex(sampleIcons)
     const run = createGroupedSketchMatcher()

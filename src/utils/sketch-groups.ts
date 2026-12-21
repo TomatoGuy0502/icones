@@ -252,11 +252,16 @@ function createAccumulator(query: PreparedQuery, options: GroupOptions) {
     }
   }
 
+  // Callers can edit results while the accumulator retains its scores for later chunks.
+  function copyMatch({ id, score }: SketchMatch): SketchMatch {
+    return { id, score }
+  }
+
   function result(): SketchSearchResult {
     if (includeAll) {
       allMatches.sort((a, b) => b.score - a.score)
       return {
-        matches: allMatches.slice(),
+        matches: allMatches.map(copyMatch),
       }
     }
 
@@ -277,7 +282,7 @@ function createAccumulator(query: PreparedQuery, options: GroupOptions) {
         ...bucket75,
         ...bucket50,
         ...bucket30,
-      ],
+      ].map(copyMatch),
       groupTotals: {
         95: total95,
         90: total90,
