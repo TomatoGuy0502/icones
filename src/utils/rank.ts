@@ -187,21 +187,17 @@ export function rankIconsDetailed(matches: [RankTerm, string[]][]): RankedIconMa
 }
 
 /**
- * Score an icon name against an fzf extended-syntax query (e.g. `^mdi: arrow`, `'home`, `!outline`, `home | star`).
+ * Build a scorer once per fzf extended-syntax query (e.g. `^mdi: arrow`, `'home`, `!outline`, `home | star`).
  * Strips syntax operators and ignores negated terms; pure prefix/negation filters score 1.
  */
-export function scoreExtendedQuery(icon: string, query: string): { score: number, matchedTerms: string[] } {
+export function compileExtendedQuery(query: string): (icon: string) => RankedIconMatch {
   const alternatives = query
     .toLowerCase()
     .split('|')
     .map(alt => alt.trim())
     .filter(Boolean)
 
-  if (!alternatives.length)
-    return { score: 1, matchedTerms: [] }
-
-  let bestScore = -1
-  let bestTerms: string[] = []
+  const terms: string[][] = []
   let hadFilterOnlyAlt = false
 
   for (const alt of alternatives) {
@@ -236,18 +232,29 @@ export function scoreExtendedQuery(icon: string, query: string): { score: number
       continue
     }
 
-    const score = scoreName(icon, positiveParts)
-    if (score > bestScore) {
-      bestScore = score
-      bestTerms = positiveParts
-    }
+    terms.push(positiveParts)
   }
 
-  if (bestScore >= 0)
-    return { score: bestScore, matchedTerms: bestTerms }
-  if (hadFilterOnlyAlt)
-    return { score: 1, matchedTerms: [] }
-  return { score: 0, matchedTerms: [] }
+  if (!terms.length) {
+    const score = !alternatives.length || hadFilterOnlyAlt
+      ? 1
+      : 0
+    const matchedTerms: readonly string[] = []
+    return id => ({ id, score, matchedTerms })
+  }
+
+  return (id) => {
+    let matchedTerms = terms[0]
+    let score = scoreName(id, matchedTerms)
+    for (let i = 1; i < terms.length; i++) {
+      const candidate = scoreName(id, terms[i])
+      if (candidate > score) {
+        score = candidate
+        matchedTerms = terms[i]
+      }
+    }
+    return { id, score, matchedTerms }
+  }
 }
 
 /**
