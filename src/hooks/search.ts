@@ -34,19 +34,26 @@ function isFuzzyCandidate(id: string, parts: string[]) {
   return true
 }
 
-function extendedFinder(ids: string[], signal?: AbortSignal) {
-  return new AsyncFzf(ids, {
+function extendedFinder(ids: string[]) {
+  let activeSignal: AbortSignal
+  const finder = new AsyncFzf(ids, {
     casing: 'case-insensitive',
     match(query, token) {
-      // fzf checks this token before each batch. A prefiltered finder is
-      // specific to one query, so a replacement search cannot cancel it by reuse.
+      // Capture this request's signal before a later search can reuse the finder.
+      // fzf checks the token before each batch, even when the next query uses a different finder.
+      const signal = activeSignal
       return (asyncExtendedMatch<string>).call(this, query, {
         get cancelled() {
-          return token.cancelled || !!signal?.aborted
+          return token.cancelled || signal.aborted
         },
       })
     },
   })
+
+  return (pattern: string, signal: AbortSignal) => {
+    activeSignal = signal
+    return finder.find(pattern)
+  }
 }
 
 export function useSearch(collection: Ref<CollectionMeta | null>) {
@@ -104,7 +111,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     return filterCollectionIcons(collection.value, categories.value, variants.value)
   })
 
-  const fzf = computed(() => markRaw(extendedFinder(iconSource.value)))
+  const findExtended = computed(() => extendedFinder(iconSource.value))
 
   const fzfFast = computed(() => {
     return markRaw(new AsyncFzf(iconSource.value, {
@@ -245,10 +252,12 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
         if (matches || /[^a-z0-9:-]/.test(id))
           candidates.push(id)
       }
-      return (await extendedFinder(candidates, signal).find(pattern)).map(i => i.item)
+      const findCandidates = extendedFinder(candidates)
+      return (await findCandidates(pattern, signal)).map(i => i.item)
     }
-    const finder = extended ? fzf : fzfFast
-    const result = await finder.value.find(pattern)
+    const result = extended
+      ? await findExtended.value(pattern, signal)
+      : await fzfFast.value.find(pattern)
     return result.map(i => i.item)
   }
 

@@ -219,3 +219,27 @@ it('stops scheduling fzf batches when a prefiltered search is cleared', async ()
   expect(vi.getTimerCount()).toBe(0)
   expect(predictWords).not.toHaveBeenCalled()
 })
+
+it('cancels shared fzf batches when switching from operators to prefiltering', async () => {
+  const { collection, icons } = setup()
+  collection.value = {
+    id: 'all',
+    name: 'All',
+    icons: [
+      ...Array.from<string>({ length: 32768 }).fill('mdi:arrow-up'),
+      'mdi:arrow-right',
+    ],
+  }
+  route.query = { s: 'arrow !left' }
+  await nextTick()
+  expect(vi.getTimerCount()).toBe(1)
+
+  route.query = { s: 'arrow right' }
+  await nextTick()
+  await vi.advanceTimersToNextTimerAsync()
+  // Only the replacement query's debounce should remain.
+  expect(vi.getTimerCount()).toBe(1)
+  await vi.runAllTimersAsync()
+  expect(icons.value).toEqual(['mdi:arrow-right'])
+  expect(predictWords).toHaveBeenCalledExactlyOnceWith('arrow right', expect.any(AbortSignal))
+})
