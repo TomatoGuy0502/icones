@@ -21,6 +21,26 @@ import {
 export { arrayIntersection, arrayUnion, filterCollectionIcons }
 export type { GroupedSearchResults, SearchMatchDetail, SearchResultGroup, SketchSearchResult }
 
+// Each ordinary fzf term must occur as a subsequence, in any term order.
+function isFuzzyCandidate(id: string, parts: string[]) {
+  for (const part of parts) {
+    let pos = 0
+    for (let i = 0; i < part.length; i++) {
+      pos = id.indexOf(part[i], pos) + 1
+      if (!pos)
+        return false
+    }
+  }
+  return true
+}
+
+function extendedFinder(ids: string[]) {
+  return new AsyncFzf(ids, {
+    casing: 'case-insensitive',
+    match: asyncExtendedMatch,
+  })
+}
+
 export function useSearch(collection: Ref<CollectionMeta | null>) {
   const route = useRoute()
   const router = useRouter()
@@ -76,12 +96,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     return filterCollectionIcons(collection.value, categories.value, variants.value)
   })
 
-  const fzf = computed(() => {
-    return markRaw(new AsyncFzf(iconSource.value, {
-      casing: 'case-insensitive',
-      match: asyncExtendedMatch,
-    }))
-  })
+  const fzf = computed(() => markRaw(extendedFinder(iconSource.value)))
 
   const fzfFast = computed(() => {
     return markRaw(new AsyncFzf(iconSource.value, {
@@ -197,7 +212,33 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     return result
   }
 
-  async function find(pattern: string, extended: boolean) {
+  async function find(pattern: string, extended: boolean, signal: AbortSignal, literal?: string) {
+    // Avoid converting the entire catalog to runes and scheduling one fzf
+    // batch per 1000 IDs. Leave operator syntax to the full finder.
+    const source = iconSource.value
+    const canPrefilter = literal === undefined
+      ? /^[a-z0-9: -]+$/.test(pattern)
+      : /^[a-z0-9:-]+$/.test(literal)
+    if (extended && source.length >= 32768 && canPrefilter) {
+      const parts = searchParts.value
+      const candidates: string[] = []
+      for (let i = 0; i < source.length; i++) {
+        if (i && i % 65536 === 0) {
+          await new Promise(resolve => setTimeout(resolve, 0))
+          if (signal.aborted)
+            return []
+        }
+        const id = source[i]
+        // A predicted word is quoted in the pattern, so it must match literally.
+        const matches = literal
+          ? id.includes(literal)
+          : isFuzzyCandidate(id, parts)
+        // Let fzf handle case folding and Unicode normalization for unusual IDs.
+        if (matches || /[^a-z0-9:-]/.test(id))
+          candidates.push(id)
+      }
+      return (await extendedFinder(candidates).find(pattern)).map(i => i.item)
+    }
     const finder = extended ? fzf : fzfFast
     const result = await finder.value.find(pattern)
     return result.map(i => i.item)
@@ -212,7 +253,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
     try {
       const results = immediateResults ?? (plain
         ? filterAll(typed)
-        : await find(typed, extended))
+        : await find(typed, extended, signal))
       if (signal.aborted)
         return
 
@@ -253,7 +294,7 @@ export function useSearch(collection: Ref<CollectionMeta | null>) {
               : part).join(' ')
         const found = plain
           ? filterAll(pattern)
-          : await find(pattern, true)
+          : await find(pattern, true, signal, prediction.word.toLowerCase())
         if (signal.aborted)
           return
         matches.push([
