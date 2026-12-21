@@ -115,15 +115,43 @@ export async function getCollectionSketchIndex(
   if (mem)
     return mem
 
+  // Only the IDs differ between single-collection and cross-collection searches.
+  // Share the bare build (including in-flight work) and its descriptor arrays.
+  if (includePrefix) {
+    const bare = await getCollectionSketchIndex(id, algorithm)
+    const cached = memoryCache.get(key)
+    if (cached)
+      return cached
+    const prefixed = {
+      ...bare,
+      ids: bare.ids.map(name => `${id}:${name}`),
+    }
+    memoryCache.set(key, prefixed)
+    return prefixed
+  }
+
   const existing = inFlight.get(key)
   if (existing)
     return existing
 
   const task = (async () => {
-    const stored = await loadSketchIndex(key)
-    if (stored) {
+    // Older installs may only have a prefixed index in IndexedDB.
+    for (const storedKey of [
+      key,
+      cacheKey(id, algorithm, true),
+    ]) {
+      const stored = await loadSketchIndex(storedKey)
+      if (!stored)
+        continue
       try {
-        const index = deserializeIndex(stored)
+        const storedIndex = deserializeIndex(stored)
+        memoryCache.set(storedKey, storedIndex)
+        if (storedKey === key)
+          return storedIndex
+        const index = {
+          ...storedIndex,
+          ids: storedIndex.ids.map(name => name.slice(id.length + 1)),
+        }
         memoryCache.set(key, index)
         return index
       }
