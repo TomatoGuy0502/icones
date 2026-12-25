@@ -46,7 +46,7 @@ it('shares one build and one stored index across concurrent scopes', async () =>
     getCollectionSketchIndex('demo', 'hybrid', true),
   ])
   expect(build).toHaveBeenCalledTimes(1)
-  expect(saveSketchIndex).toHaveBeenCalledExactlyOnceWith('v3:demo:hybrid:n', expect.any(ArrayBuffer))
+  expect(saveSketchIndex).toHaveBeenCalledExactlyOnceWith('v4:demo:hybrid:n', expect.any(ArrayBuffer))
   expect(all).toBe(again)
   expect(all.ids).toEqual(['demo:circle'])
   expect(bare.ids).toEqual(['circle'])
@@ -54,16 +54,35 @@ it('shares one build and one stored index across concurrent scopes', async () =>
   expect(all.norms).toBe(bare.norms)
 })
 
-it('reuses a legacy prefixed index without rebuilding or writing a second copy', async () => {
+it('ignores conflicting v3 indexes, rebuilds once and reuses the v4 index next session', async () => {
   vi.clearAllMocks()
-  vi.mocked(loadSketchIndex).mockImplementation(async key => key === 'v3:old:hybrid:p'
-    ? buffer('old:circle')
-    : null)
+  const store = new Map([
+    [
+      'v3:old:hybrid:n',
+      buffer('stale-bare'),
+    ],
+    [
+      'v3:old:hybrid:p',
+      buffer('old:stale-prefixed'),
+    ],
+  ])
+  vi.mocked(loadSketchIndex).mockImplementation(async key => store.get(key) ?? null)
+  vi.mocked(saveSketchIndex).mockImplementation(async (key, data) => {
+    store.set(key, data)
+  })
+  build.mockResolvedValueOnce(buffer('current'))
+
   const bare = await getCollectionSketchIndex('old')
   const all = await getCollectionSketchIndex('old', 'hybrid', true)
-  expect(bare.ids).toEqual(['circle'])
-  expect(all.ids).toEqual(['old:circle'])
-  expect(all.vectors).toBe(bare.vectors)
-  expect(build).not.toHaveBeenCalled()
-  expect(saveSketchIndex).not.toHaveBeenCalled()
+  expect(bare.ids).toEqual(['current'])
+  expect(all.ids).toEqual(['old:current'])
+
+  // A fresh module has empty memory caches, like a new session
+  vi.resetModules()
+  const nextSession = await import('../src/utils/sketch-search')
+  const reloaded = await nextSession.getCollectionSketchIndex('old', 'hybrid', true)
+  expect(reloaded).not.toBe(all)
+  expect(reloaded.ids).toEqual(['old:current'])
+  expect(build).toHaveBeenCalledTimes(1)
+  expect(saveSketchIndex).toHaveBeenCalledExactlyOnceWith('v4:old:hybrid:n', expect.any(ArrayBuffer))
 })

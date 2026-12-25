@@ -29,7 +29,8 @@ import {
 } from './related-icons'
 import SketchWorker from './sketch-worker?worker'
 
-const CACHE_VERSION = 'v3'
+// v4: v3 stored bare and prefixed indexes separately, so either one could be stale.
+const CACHE_VERSION = 'v4'
 
 /**
  * Curated popular icon sets indexed progressively for `/collection/all`,
@@ -135,23 +136,10 @@ export async function getCollectionSketchIndex(
     return existing
 
   const task = (async () => {
-    // Older installs may only have a prefixed index in IndexedDB.
-    for (const storedKey of [
-      key,
-      cacheKey(id, algorithm, true),
-    ]) {
-      const stored = await loadSketchIndex(storedKey)
-      if (!stored)
-        continue
+    const stored = await loadSketchIndex(key)
+    if (stored) {
       try {
-        const storedIndex = deserializeIndex(stored)
-        memoryCache.set(storedKey, storedIndex)
-        if (storedKey === key)
-          return storedIndex
-        const index = {
-          ...storedIndex,
-          ids: storedIndex.ids.map(name => name.slice(id.length + 1)),
-        }
+        const index = deserializeIndex(stored)
         memoryCache.set(key, index)
         return index
       }
